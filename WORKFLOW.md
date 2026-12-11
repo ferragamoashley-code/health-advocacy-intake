@@ -1,6 +1,6 @@
 # WORKFLOW.md — instructions for regenerating the glue code
 
-This file describes the intake workflow in enough detail for a coding agent to rebuild the glue code and disposable components from scratch. The wire diagram in the [README](README.md#wire-diagram) shows the same workflow; node numbers here match the diagram and the code.
+This file describes the intake workflow in enough detail for a coding agent to rebuild the glue code and disposable components from scratch. The [README wire diagram](README.md#how-it-works) shows the prototype workflow. The node numbers here match the code.
 
 ## 1. Purpose and scope
 

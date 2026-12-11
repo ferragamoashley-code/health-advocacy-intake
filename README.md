@@ -4,70 +4,75 @@
 
 Black-box unit tests for the atomic protocols in an AI-assisted intake workflow for health advocacy nonprofits.
 
-See the [wire diagram](#wire-diagram) for the full workflow.
+See [How it works](#how-it-works) for the prototype workflow.
 
-## Wire diagram
+## How it works
 
-The full intake workflow, from the incoming call to the reviewed case note and the de-identified audit log. Numbers match the node numbers in the code (`intake/` and `app.py`).
-
-- **Atomic protocol** (dark): an externally maintained tool, covered by the black-box unit tests in `tests/` (Record call is not tested; see `tests/vonage/README.md`).
-- **Disposable component** (light): code written for this workflow that can be regenerated.
-- **Cylinders**: organization-specific config. Editing `config/` adapts the workflow to another organization.
-- **Dotted arrows**: config inputs (from a cylinder), or data the app keeps in memory and carries forward to review.
+The synthetic prototype accepts an uploaded recording or a saved transcript. Recording calls through Vonage and a consent checkbox are planned. Validation shows missing or invalid fields during volunteer review. A pending category change blocks drafting until the volunteer re-extracts the category facts. When the volunteer saves, the app writes the edited case note and redacts the audit log before writing that log.
 
 ```mermaid
-flowchart TD
-    %% Inputs and config
-    CALL(["Phone call · client consents → recording begins<br/><i>consent checkbox: planned</i>"])
-    SCHEMA[("config/case_schema.yaml<br/>core fields · categories · fields per category · urgency rules")]
-    TEMPLATE[("config/note_template.md")]
-    SETTINGS[("config/settings.yaml<br/>Claude model for nodes 3, 4, 5 and 8 ·<br/>AssemblyAI options for node 2 · outputs folder")]
+flowchart TB
+    volunteer_in(["Intake volunteer"]):::person
+    source_choice{"Volunteer chooses<br/>upload a recording or use a saved transcript"}:::decision
+    uploaded_recording[("Uploaded recording<br/>WAV, MP3 or M4A")]:::data
+    intake_en_identifiers_transcript[("intake_en_identifiers_transcript.json")]:::data
+    settings[("settings.yaml")]:::data
+    case_schema[("case_schema.yaml")]:::data
+    note_template[("note_template.md")]:::data
+    transcribe["<i>Atomic protocol</i><br/><b>Transcribe</b><br/>Uses AssemblyAI to transcribe the call with speaker labels and language detection."]:::atomic
+    language_check{"Glue rule<br/>English check passes, or not"}:::decision
+    run_stops{{"Run stops"}}:::stop
+    extract_core_facts["<b>Extract core facts</b><br/>Uses Claude to extract core facts, source quotes and a narrative."]:::untyped
+    categorize["<b>Categorize</b><br/>Uses Claude to suggest case categories with a reason and source quote."]:::untyped
+    extract_category_facts["<b>Extract category facts</b><br/>Uses Claude to extract facts and quotes for the assigned categories."]:::untyped
+    validate_case["<i>Atomic protocol</i><br/><b>Validate case</b><br/>Uses Pandera to report missing fields, invalid values and urgency flags."]:::atomic
+    app["<b>App</b><br/>Streamlit lets the volunteer check the transcript, revise facts and decide which urgency flags to keep."]:::untyped
+    category_check{"Glue rule<br/>category change is pending, or not"}:::decision
+    category_choice{"Volunteer chooses<br/>re-extract or continue reviewing"}:::decision
+    review_choice{"Volunteer chooses<br/>revise the record or draft the note"}:::decision
+    draft_note["<b>Draft note</b><br/>Fills the note template and uses Claude for the issue summary and next steps."]:::untyped
+    save_choice{"Volunteer chooses<br/>edit the draft or save it"}:::decision
+    audit_record[/"Review record collected during intake"/]:::data
+    deidentify_log["<i>Atomic protocol</i><br/><b>Deidentify log</b><br/>Uses Presidio to redact the audit log for evaluation."]:::atomic
+    output_files[/"Output files: case_note.md, audit_log.json"/]:::data
+    volunteer_out(["Intake volunteer"]):::person
 
-    N1["<b>ATOMIC PROTOCOL</b><br/><b>1 · Record call</b><br/><i>Deployment only.</i> Vonage Contact Center records the call<br/><i>Prototype: recording uploaded in the app</i>"]
-    N2["<b>ATOMIC PROTOCOL</b><br/><b>2 · Transcribe call</b><br/>AssemblyAI speech-to-text with speaker labels<br/>and an English-only check · transcribe.py"]
-    STOP(["Not English → stop:<br/>volunteer handles the intake manually"])
-    N3["<b>DISPOSABLE COMPONENT</b><br/><b>3 · Extract core facts</b><br/>Claude fills every core field, including care gap,<br/>with value, source quote and status, plus a narrative · extract.py"]
-    N4["<b>DISPOSABLE COMPONENT</b><br/><b>4 · Categorize case</b><br/>Claude assigns one or more categories<br/>(billing, appeal, eligibility) with rationale and quote · extract.py"]
-    N5["<b>DISPOSABLE COMPONENT</b><br/><b>5 · Extract category-specific facts</b><br/>Claude fills the fields the assigned categories need,<br/>with value, source quote and status · extract.py"]
-    N6["<b>ATOMIC PROTOCOL</b><br/><b>6 · Validate record</b><br/>Pandera checks the one-row case record against the schema:<br/>required fields present · values in valid format ·<br/>urgency rules: appeal due ≤ 14 days after the call; care gap = yes<br/>validate.py (record built by frame.py)"]
-    N7["<b>DISPOSABLE COMPONENT</b><br/><b>7 · Volunteer review</b><br/>Streamlit form shows each fact with its source quote;<br/>volunteer edits, fills or rejects facts, edits the narrative,<br/>changes categories and approves or denies urgency flags · app.py"]
-    N8["<b>DISPOSABLE COMPONENT</b><br/><b>8 · Draft case note</b><br/>Code fills client and plan, case type, key facts, missing information<br/>and urgency; Claude writes only the issue summary and next steps;<br/>volunteer edits the draft and saves · draft_note.py"]
-    N9["<b>ATOMIC PROTOCOL</b><br/><b>9 · De-identify</b><br/>Drops name, phone and email; zip → 3 digits;<br/>Microsoft Presidio redacts the transcript, narratives, quotes and case note · deidentify.py"]
-    NOTE(["outputs/&lt;case_id&gt;/case_note.md<br/>→ staff review and case decision"])
-    AUDIT(["outputs/&lt;case_id&gt;/audit_log.json<br/>de-identified, for evaluation"])
+    volunteer_in -- "input mode and call date (str, date)" --> source_choice
+    source_choice -- "upload · selected recording (audio file)" --> uploaded_recording
+    source_choice -- "saved · selected transcript (JSON file)" --> intake_en_identifiers_transcript
+    uploaded_recording -- "recording (bytes)" --> transcribe
+    settings -- "transcription settings (dict)" --> transcribe
+    transcribe -- "transcript and language result (dict)" --> language_check
+    language_check -- "fails · manual-intake notice (str)" --> run_stops
+    language_check -- "passes · transcript (dict)" --> extract_core_facts
+    intake_en_identifiers_transcript -- "saved transcript (dict)" --> extract_core_facts
+    case_schema -- "case field definitions (dict)" --> extract_core_facts
+    extract_core_facts -- "core facts and narrative (dict, str)" --> categorize
+    categorize -- "assigned categories (list[str])" --> extract_category_facts
+    extract_category_facts -- "assembled case record (DataFrame)" --> validate_case
+    validate_case -- "missing, invalid and urgent flags (dict)" --> app
+    app -- "reviewed record and category selection (dict)" --> category_check
+    category_check -- "pending · approval unavailable (str)" --> category_choice
+    category_choice -- "re-extract · updated categories (list[str])" --> extract_category_facts
+    category_choice -- "continue reviewing · edited case record (DataFrame)" --> validate_case
+    category_check -- "clear · reviewed case record (dict)" --> review_choice
+    review_choice -- "revise · edited case record (DataFrame)" --> validate_case
+    review_choice -- "draft · reviewed facts and approved flags (dict)" --> draft_note
+    note_template -- "case note template (str)" --> draft_note
+    draft_note -- "editable draft note (str)" --> save_choice
+    save_choice -- "edit · revised note (str)" --> save_choice
+    save_choice -. "save · collect the review log" .-> audit_record
+    audit_record -- "audit log (dict)" --> deidentify_log
+    deidentify_log -. "then, complete the save" .-> output_files
+    output_files -- "saved path and redacted log (str, dict)" --> volunteer_out
 
-    CALL --> N1
-    N1 -->|"call recording (.wav / .mp3)"| N2
-    SETTINGS -.->|"AssemblyAI options"| N2
-    N2 -->|"not detected as English (or confidence < 0.5)"| STOP
-    N2 -->|"transcript (text + utterances)"| N3
-    SCHEMA -.->|"core fields"| N3
-    N3 -->|"transcript + core facts (dict)"| N4
-    SCHEMA -.->|"allowed categories"| N4
-    N4 -->|"transcript + call date + categories (list[str])"| N5
-    SCHEMA -.->|"fields per category"| N5
-    N5 -->|"core + category facts + categories → one-row DataFrame (frame.py)"| N6
-    SCHEMA -.->|"required fields, formats, urgency rules"| N6
-    N6 -->|"missing (list[str]) · invalid (list[str]) · urgent (list[str])"| N7
-    N3 -.->|"carried forward: core facts + narrative"| N7
-    N4 -.->|"carried forward: categories + rationale + quote"| N7
-    N5 -.->|"carried forward: category facts"| N7
-    N7 -->|"each edit → re-validate: current facts + categories (one-row DataFrame)"| N6
-    N7 -->|"category change → re-extract: categories (list[str])"| N5
-    N7 -->|"approve: verified facts + narrative + categories + missing + approved urgency"| N8
-    TEMPLATE -.->|"note template (str)"| N8
-    N8 -->|"case note (markdown)"| NOTE
-    N8 -->|"review log (dict): AI vs. final facts, categories and narrative, validation, urgency decisions, case note"| N9
-    N9 -->|"redacted log (JSON)"| AUDIT
-
-    classDef atomic fill:#1f3864,stroke:#1f3864,color:#ffffff
-    classDef disposable fill:#dbe8f8,stroke:#3d6fc4,color:#1a1a1a
-    classDef io fill:#ffffff,stroke:#888888,color:#333333
-    classDef config fill:#f4f4f4,stroke:#888888,color:#333333
-    class N1,N2,N6,N9 atomic
-    class N3,N4,N5,N7,N8 disposable
-    class CALL,STOP,NOTE,AUDIT io
-    class SCHEMA,TEMPLATE,SETTINGS config
+    classDef atomic fill:#1F3A5F,stroke:#1F3A5F,color:#FFFFFF
+    classDef disposable fill:#DCE9F5,stroke:#5B9BD5,color:#1F3A5F
+    classDef untyped fill:#FFFFFF,stroke:#6B7280,color:#1F2937
+    classDef data fill:#F3F4F6,stroke:#6B7280,color:#1F2937
+    classDef person fill:#FFFFFF,stroke:#1F3A5F,color:#1F3A5F
+    classDef decision fill:#FFFFFF,stroke:#1F3A5F,color:#1F3A5F
+    classDef stop fill:#FDECEC,stroke:#B42318,color:#7A271A
 ```
 
 ## Protocols
@@ -81,7 +86,7 @@ flowchart TD
 
 ## Prototype
 
-`app.py` is a working Streamlit prototype of the full intake workflow. A recorded call goes in; a reviewed case note and a de-identified audit log come out.
+`app.py` is a working Streamlit prototype of the full intake workflow. An uploaded recording or saved transcript goes in; a reviewed case note and a de-identified audit log come out.
 
 | Node | Step | File |
 |---|---|---|
