@@ -14,12 +14,14 @@ from pathlib import Path
 import streamlit as st
 
 from intake import extract
-from intake.config import ROOT, load_schema, load_settings, outputs_dir
-from intake.deidentify import deidentify_log
+from intake.config import ROOT, load_schema, load_settings
 from intake.draft_note import URGENCY_TEXT, draft_note
 from intake.frame import build_record
+from intake.save_case import save_case
 from intake.transcribe import TranscriptionError, transcribe
 from intake.validate import merge_fields, validate_case
+from intake.volunteer_review import (apply_review, is_category_change_pending,
+                                     merge_reextracted)
 
 st.set_page_config(page_title="Intake call review", layout="wide")
 SCHEMA = load_schema()
@@ -40,20 +42,9 @@ def set_fact_widgets(facts):
 
 def current_facts():
     """Facts as the volunteer has them now (edits and rejections applied)."""
-    out = {}
-    for field, ai in S.facts_ai.items():
-        text = S.get(f"val_{field}", "").strip()
-        rejected = S.get(f"rej_{field}", False)
-        value = None if rejected or text == "" else text
-        ai_value = "" if ai["value"] is None else str(ai["value"])
-        if rejected:
-            source = "rejected"
-        elif text != ai_value:
-            source = "volunteer_added" if ai_value == "" else "volunteer_edited"
-        else:
-            source = "ai"
-        out[field] = {**ai, "value": value, "source": source}
-    return out
+    values = {f: S.get(f"val_{f}", "") for f in S.facts_ai}
+    rejected = [f for f in S.facts_ai if S.get(f"rej_{f}", False)]
+    return apply_review(S.facts_ai, values, rejected)
 
 
 def process(transcript, call_date):
@@ -87,15 +78,9 @@ def rerun_category_facts():
     new = sorted(S.category_pick)
     case = extract.extract_category_facts(
         S.transcript["text"], S.call_date, new, SCHEMA, SETTINGS)
-    keep = {f: v for f, v in S.facts_ai.items() if f in SCHEMA["core"]}
-    for field, fact in case.items():
-        if field in S.facts_ai and S.get(f"val_{field}", "") != "":
-            keep[field] = S.facts_ai[field]          # keep shared fields
-        else:
-            keep[field] = fact
-            S[f"val_{field}"] = "" if fact["value"] is None else str(fact["value"])
-            S[f"rej_{field}"] = False
-    S.facts_ai = keep
+    values = {f: S.get(f"val_{f}", "") for f in S.facts_ai}
+    S.facts_ai, replaced = merge_reextracted(S.facts_ai, case, values, SCHEMA["core"])
+    set_fact_widgets({f: S.facts_ai[f] for f in replaced})
     S.reextractions.append({"from": S.categories, "to": new})
     S.categories = new
     S.note = None
@@ -165,7 +150,7 @@ with c1:
                    key="category_pick")
     st.caption(f"AI suggested: {', '.join(S.categories_ai)} — "
                f"{S.category_info['rationale']}")
-    if sorted(S.category_pick) != S.categories:
+    if is_category_change_pending(S.category_pick, S.categories):
         st.button("Update category and re-extract facts", type="primary",
                   on_click=rerun_category_facts, disabled=not S.category_pick)
         st.warning("Category changed: re-extract before approving.")
@@ -220,7 +205,7 @@ st.text_area("Narrative / other information", key="narrative", height=120)
 # ---------------------------------------------------------------------------
 
 st.header("3. Case note")
-blocked = sorted(S.category_pick) != S.categories
+blocked = is_category_change_pending(S.category_pick, S.categories)
 if st.button("Approve record and draft case note", type="primary", disabled=blocked):
     with st.spinner("Node 8: drafting case note…"):
         S.note = draft_note(facts, S.narrative, S.categories, result["missing"],
@@ -230,13 +215,8 @@ if st.button("Approve record and draft case note", type="primary", disabled=bloc
 if S.get("note"):
     st.text_area("Draft (edit before saving)", key="note", height=420)
     if st.button("Save case"):
-        case_id = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-        folder = outputs_dir(SETTINGS) / case_id
-        folder.mkdir()
-        (folder / "case_note.md").write_text(S.note)
         log = {
-            "case_id": case_id, "call_date": S.call_date,
-            "model": SETTINGS["llm"]["model"],
+            "call_date": S.call_date, "model": extract.model_name(SETTINGS),
             "transcript": S.transcript["text"],
             "categories_ai": S.categories_ai, "categories_final": S.categories,
             "category_reextractions": S.reextractions,
@@ -245,12 +225,9 @@ if S.get("note"):
             "validation": {k: result[k] for k in ("missing", "invalid", "urgent")},
             "urgent_approved": approved_urgent,
             "urgent_denied": [u for u in result["urgent"] if u not in approved_urgent],
-            "case_note": S.note,
         }
         with st.spinner("Node 9: de-identifying the review log…"):
-            clean = deidentify_log(log)
-        (folder / "audit_log.json").write_text(json.dumps(clean, indent=2, default=str))
-        S.saved_to = folder
+            S.saved_to = save_case(log, S.note, SETTINGS)
 
 if S.get("saved_to"):
     st.success(f"Saved to {S.saved_to.relative_to(ROOT)}: case_note.md and "

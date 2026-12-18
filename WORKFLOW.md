@@ -1,6 +1,6 @@
 # WORKFLOW.md — instructions for regenerating the glue code
 
-This file describes the intake workflow in enough detail for a coding agent to rebuild the glue code and disposable components from scratch. The wire diagram in the [README](README.md#wire-diagram) shows the same workflow; node numbers here match the diagram and the code.
+This file describes the intake workflow in enough detail for a coding agent to rebuild the glue code and disposable components from scratch. The [README wire diagram](README.md#how-it-works) shows the prototype workflow. The node numbers here match the code.
 
 ## 1. Purpose and scope
 
@@ -27,19 +27,23 @@ A volunteer at a health advocacy nonprofit uploads a recorded intake call. The w
 
 **Regenerate from this file:**
 
-| Path | Node | What it does |
-|---|---|---|
-| `intake/__init__.py` | — | Package docstring listing nodes and files |
-| `intake/config.py` | — | Loads the three config files; creates the outputs folder |
-| `intake/extract.py` | 3, 4, 5 | Claude extraction and categorization |
-| `intake/frame.py` | glue (5 → 6) | Builds the one-row DataFrame Pandera validates |
-| `intake/draft_note.py` | 8 | Drafts the case note |
-| `app.py` | 7 + orchestration | Streamlit app that runs the whole workflow |
+| Path | Node | Type | What it does |
+|---|---|---|---|
+| `intake/__init__.py` | — | Glue | Package docstring listing nodes and files |
+| `intake/config.py` | — | Glue | Loads the three config files; creates the outputs folder |
+| `intake/extract.py` | 3, 4, 5 | Disposable component (each node) | Claude extraction and categorization |
+| `intake/frame.py` | 5 → 6 | Glue | Builds the one-row DataFrame Pandera validates |
+| `intake/draft_note.py` | 8 | Disposable component | Drafts the case note |
+| `intake/volunteer_review.py` | 7 | Disposable component | Volunteer review rules, used by `app.py` and `run_workflow.py` |
+| `intake/save_case.py` | 8 → 9 | Glue | Writes the case note and the de-identified audit log |
+| `intake/stub_llm.py` | — | Glue | Fixed replies in place of Claude, for tests |
+| `app.py` | 7 (form) + orchestration | Glue | Streamlit app that draws the review form and runs the whole workflow |
+| `run_workflow.py` | orchestration | Glue | Runs the whole workflow with one command, without the app |
 
 ## 3. Environment
 
 - Python 3.12. Install with `pip install -r requirements.txt` (versions are pinned; includes `anthropic`, `streamlit`, `pandera[pandas]`, `presidio-analyzer`, `presidio-anonymizer`, `spacy` with `en_core_web_lg`, `httpx`, `pyyaml`).
-- Environment variables: `ANTHROPIC_API_KEY` (required), `ASSEMBLYAI_API_KEY` (only to transcribe a new recording). Never commit keys; `.env` is git-ignored.
+- Environment variables: `ANTHROPIC_API_KEY` (required unless `INTAKE_LLM=stub`), `ASSEMBLYAI_API_KEY` (only to transcribe a new recording). Never commit keys; `.env` is git-ignored.
 - Run from the repo root: `streamlit run app.py`.
 - `outputs/` is git-ignored. Never commit real call data or outputs.
 
@@ -85,6 +89,9 @@ A saved transcript JSON has `text` and optionally `utterances`; treat it as Engl
 - **Do not force the tool.** The configured model (Sonnet 5.5) returns a 400 error for `tool_choice` set to `"tool"` or `"any"`. Leave `tool_choice` at its default and append to the user message: *"Answer only by calling the `<tool name>` tool once. Do not reply in text."*
 - If the reply contains no matching `tool_use` block, retry once (two attempts total), then raise a `RuntimeError`.
 - Put this in one shared function, `extract.call_tool(tool, system, user_text, settings, client=None, attempts=2)`, returning the tool's input dict. `draft_note.py` imports it.
+- When `client` is None, create one in `extract._client()`: `stub_llm.StubClient()` if the environment variable `INTAKE_LLM` is `stub`, otherwise `anthropic.Anthropic()`.
+- `extract.model_name(settings)` returns `"stub"` or `llm.model`; use it for `model` in the audit log.
+- `stub_llm.StubClient` has the same `messages.create` method and returns one fixed `tool_use` block per tool name (`record_core_facts`, `record_categories`, `record_case_facts`, `write_note_sections`), matching the bundled synthetic transcript with `appeal` as the only category.
 
 ## 7. Nodes
 
@@ -147,7 +154,12 @@ Review form values are strings, so this conversion is what makes edited numbers 
 ### Node 6 — Validate record (kept: `validate.py`)
 Call `validate_case(build_record(...), schema)` and treat `None` as `{"missing": [], "invalid": [], "urgent": []}`.
 
-### Node 7 — Volunteer review (`app.py`)
+### Node 7 — Volunteer review (`volunteer_review.py`, form in `app.py`)
+`volunteer_review.py` holds the review rules as plain functions, with no Streamlit code:
+- `is_category_change_pending(selected, current) -> bool` — true when the two lists differ, ignoring order.
+- `apply_review(facts_ai, values, rejected=()) -> facts` — the **Current facts** rules below; `values` is `{field: form text}`.
+- `merge_reextracted(facts_ai, new_case_facts, values, core_fields) -> (facts, fields_replaced)` — the keep, replace and drop rules under **Re-extract** below.
+
 Streamlit app, wide layout, titled "Intake call review", captioned as a prototype for synthetic test calls only, with every AI output reviewed by the volunteer. Load the schema and settings once at startup; keep all state in `st.session_state`.
 
 **Step 1 — Call (sidebar):**
@@ -167,7 +179,7 @@ Streamlit app, wide layout, titled "Intake call review", captioned as a prototyp
 
 **Step 2 — Review:**
 - A collapsible transcript showing each utterance as **speaker** + text (or the full text if there are no utterances).
-- **Case category:** a multiselect of allowed categories, with a caption showing the AI's suggestion and rationale. When the selection differs from the current categories, show "Update category and re-extract facts" and a warning to re-extract before approving.
+- **Case category:** a multiselect of allowed categories, with a caption showing the AI's suggestion and rationale. When the selection differs from the current categories, show "Update category and re-extract facts" and a warning to re-extract before approving. Selecting the earlier categories again also clears the pending change.
 - **Re-extract (loop to node 5):**
   - run node 5 with the new categories;
   - keep all core facts;
@@ -201,7 +213,7 @@ Code fills every section of `note_template.md` except two:
 - **Missing information:** bullets of missing field names with spaces for underscores, or "- None".
 - **Urgency:** bullets of approved flags in plain language, or "- None". Text per flag:
   - `appeal_deadline_within_14_days` → "Appeal deadline is 14 days or fewer after the call";
-  - `care_gap` → *(update to match the narrowed care-gap definition; the current code still says "Client is going without needed care or medication")*.
+  - `care_gap` → "Client is at immediate risk: without care or medication they depend on".
 
 Claude writes only **Issue summary** (2–4 sentences) and **Next steps** (2–5 short suggestions for the case handler, such as documents to request or deadlines to act on), through tool `write_note_sections`.
 - Claude receives only the categories, urgent flags, still-missing fields, verified facts (non-null values) and narrative — never the transcript.
@@ -210,12 +222,20 @@ Claude writes only **Issue summary** (2–4 sentences) and **Next steps** (2–5
 The draft appears in an editable text area. Changing categories clears it.
 
 ### Node 9 — De-identify and save (kept: `deidentify.py`, triggered from `app.py`)
-"Save case" does three things:
+"Save case" calls `save_case(log, note, settings) -> folder` in `save_case.py`, where `log` is the audit log without `case_id` and `case_note`. It does three things:
 1. creates `outputs/<case_id>/`;
 2. writes the edited note to `case_note.md`;
 3. builds the audit log (section 5), passes it through `deidentify_log`, and writes the result to `audit_log.json`.
 
 `urgent_denied` is every urgent flag not approved. After saving, show the saved path and the de-identified log in an expander.
+
+### Run without the app — `run_workflow.py`
+`python run_workflow.py [--stub] [--audio FILE] [--transcript FILE] [--session FILE]` runs nodes 3–9 in order on the transcript (default `tests/presidio/fixtures/intake_en_identifiers_transcript.json`), or nodes 2–9 with `--audio`. `--stub` sets `INTAKE_LLM=stub`.
+- The session file (default `tests/data/test_session.json`) stands in for the volunteer. `call_date` is required; `categories`, `edits` (`{field: value}`), `reject`, `narrative` and `deny_urgency` are optional.
+- If the session's categories differ from Claude's, re-run node 5 and merge as in node 7. Then apply the edits, validate, draft and save.
+- If the recording is not English, or transcription fails, exit with a message before calling Claude.
+- `main(argv=None)` returns the output folder.
+- Use this script only with synthetic data. It replays a saved review and does not replace the volunteer's review in the app.
 
 ## 8. Rules that must always hold
 
@@ -227,7 +247,8 @@ The draft appears in an editable text area. Changing categories clears it.
 
 ## 9. How to check a rebuild
 
-1. `python -m pytest tests/pandera tests/presidio -v` passes (AssemblyAI tests need the key: `python -m pytest tests/assemblyai -v --timeout=720`).
-2. `streamlit run app.py` → "Use a saved transcript" → pick `intake_en_identifiers_transcript.json` → Process. Nodes 3–5 run, facts appear with quotes, and validation flags show.
-3. Edit a fact, reject a fact and change a category: validation updates after each change, and drafting stays disabled until re-extraction.
-4. Draft and save. `outputs/<case_id>/` contains `case_note.md` and `audit_log.json`. In the log, name, phone and email are `<REMOVED>`, zip is 3 digits plus `**`, and the transcript is redacted.
+1. `python -m pytest tests/pandera tests/presidio tests/disposable -v` passes (AssemblyAI tests need the key: `python -m pytest tests/assemblyai -v --timeout=720`).
+2. `python run_workflow.py --stub` prints each step and saves both files.
+3. `streamlit run app.py` → "Use a saved transcript" → pick `intake_en_identifiers_transcript.json` → Process. Nodes 3–5 run, facts appear with quotes, and validation flags show.
+4. Edit a fact, reject a fact and change a category: validation updates after each change, and drafting stays disabled until re-extraction.
+5. Draft and save. `outputs/<case_id>/` contains `case_note.md` and `audit_log.json`. In the log, name, phone and email are `<REMOVED>`, zip is 3 digits plus `**`, and the transcript is redacted.
