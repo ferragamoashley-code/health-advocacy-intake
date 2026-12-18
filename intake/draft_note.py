@@ -56,7 +56,7 @@ def _llm_sections(facts, narrative, categories, missing, urgent, settings, clien
 
 URGENCY_TEXT = {
     "appeal_deadline_within_14_days": "Appeal deadline is 14 days or fewer after the call",
-    "care_gap": "Client is going without needed care or medication",
+    "care_gap": "Client is at immediate risk: without care or medication they depend on",
 }
 
 

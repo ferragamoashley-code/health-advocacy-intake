@@ -1,9 +1,10 @@
-# Unit tests for the atomic protocols.
-#   - Pandera and Presidio: free and offline, run on every push and pull request.
+# Unit tests for the atomic protocols and disposable components.
+#   - Pandera, Presidio and disposable components: free and offline, run on every
+#     push and pull request, with one full workflow run. Fixed replies replace Claude.
 #   - AssemblyAI: uses API credit, runs weekly (Mondays) and on demand.
 # All jobs can be started by hand from the Actions tab ("Run workflow").
 
-name: Protocol unit tests
+name: Unit tests
 
 on:
   push:
@@ -19,7 +20,7 @@ permissions:
 
 jobs:
   offline:
-    name: Pandera and Presidio
+    name: Pandera, Presidio and disposable components
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -31,7 +32,9 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
       - name: Run tests
-        run: python -m pytest tests/pandera tests/presidio -v
+        run: python -m pytest tests/pandera tests/presidio tests/disposable -v
+      - name: Run the whole workflow with fixed replies
+        run: python run_workflow.py --stub
 
   assemblyai:
     name: AssemblyAI

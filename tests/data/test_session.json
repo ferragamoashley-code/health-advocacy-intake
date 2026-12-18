@@ -1,0 +1,12 @@
+{
+  "call_date": "2026-11-04",
+  "categories": ["appeal", "eligibility"],
+  "edits": {
+    "language_at_home": "English",
+    "plan_name": "Example Health Plan",
+    "plan_type": "Medicaid managed care",
+    "denial_reason": "not medically necessary"
+  },
+  "reject": [],
+  "deny_urgency": []
+}

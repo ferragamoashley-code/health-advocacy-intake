@@ -14,6 +14,8 @@ to answer through a tool whose input schema lists them, so the reply is
 always structured JSON.
 """
 
+import os
+
 import anthropic
 
 from .validate import merge_fields
@@ -41,7 +43,19 @@ status "declined" and "Declined" if the field allows it.
 - Phone numbers are 10 digits with no punctuation; zip codes are 5 digits."""
 
 
+def using_stub():
+    return os.environ.get("INTAKE_LLM") == "stub"
+
+
+def model_name(settings):
+    """Name recorded in the audit log."""
+    return "stub" if using_stub() else settings["llm"]["model"]
+
+
 def _client():
+    if using_stub():
+        from .stub_llm import StubClient
+        return StubClient()
     return anthropic.Anthropic()
 
 
