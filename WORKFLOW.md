@@ -47,6 +47,13 @@ A volunteer at a health advocacy nonprofit uploads a recorded intake call. The w
 - Run from the repo root: `streamlit run app.py`.
 - `outputs/` is git-ignored. Never commit real call data or outputs.
 
+### `intake/config.py`
+Other files and the kept tests import these names:
+- `ROOT` — the repo root as a `Path`.
+- `load_schema()`, `load_settings()` — return `case_schema.yaml` and `settings.yaml` as dicts.
+- `load_note_template()` — returns `note_template.md` as text.
+- `outputs_dir(settings)` — creates the outputs folder if needed and returns its path.
+
 ## 4. Interfaces of the kept files
 
 Regenerated code must call these exactly as written:
@@ -91,7 +98,7 @@ A saved transcript JSON has `text` and optionally `utterances`; treat it as Engl
 - Put this in one shared function, `extract.call_tool(tool, system, user_text, settings, client=None, attempts=2)`, returning the tool's input dict. `draft_note.py` imports it.
 - When `client` is None, create one in `extract._client()`: `stub_llm.StubClient()` if the environment variable `INTAKE_LLM` is `stub`, otherwise `anthropic.Anthropic()`.
 - `extract.model_name(settings)` returns `"stub"` or `llm.model`; use it for `model` in the audit log.
-- `stub_llm.StubClient` has the same `messages.create` method and returns one fixed `tool_use` block per tool name (`record_core_facts`, `record_categories`, `record_case_facts`, `write_note_sections`), matching the bundled synthetic transcript with `appeal` as the only category.
+- `stub_llm.StubClient` has the same `messages.create` method and returns one fixed `tool_use` block per tool name (`record_core_facts`, `record_categories`, `record_case_facts`, `write_note_sections`), matching the bundled synthetic transcript: `appeal` as the only category, the client's name, phone and zip code, `care_gap` "no", and an appeal due date of 2026-11-16.
 
 ## 7. Nodes
 
@@ -191,7 +198,7 @@ Streamlit app, wide layout, titled "Intake call review", captioned as a prototyp
   - a rejected fact or an empty value → null;
   - `source` set as in section 5.
 - **Validation (node 6):** run on every page run, so it validates the AI's facts on load and again after every edit.
-  - Show missing fields as a warning, invalid fields as an error, or a success message when there are none.
+  - Show missing fields as a warning starting with "Missing:", invalid fields as an error, or a success message when there are none.
   - Each urgent flag gets an Approve/Deny radio (default Approve), labeled with its plain-language text (see node 8).
 - **Facts form:** one row per field in `merge_fields` that is in `facts_ai` (skipping `NOT_EXTRACTED`).
   - Choice fields use a dropdown (blank plus the allowed values, plus the current value if it is not in the list); other fields use a text input.
@@ -211,7 +218,7 @@ Code fills every section of `note_template.md` except two:
 - **Case type:** categories capitalized, comma-separated, or "—".
 - **Key facts:** every other non-null fact, as `Field name: value` bullets. Exclude the five client-and-plan fields and the narrative.
 - **Missing information:** bullets of missing field names with spaces for underscores, or "- None".
-- **Urgency:** bullets of approved flags in plain language, or "- None". Text per flag:
+- **Urgency:** bullets of approved flags in plain language, or "- None". Keep the text in `draft_note.URGENCY_TEXT`, which `app.py` also uses. Text per flag:
   - `appeal_deadline_within_14_days` → "Appeal deadline is 14 days or fewer after the call";
   - `care_gap` → "Client is at immediate risk: without care or medication they depend on".
 
@@ -222,7 +229,7 @@ Claude writes only **Issue summary** (2–4 sentences) and **Next steps** (2–5
 The draft appears in an editable text area. Changing categories clears it.
 
 ### Node 9 — De-identify and save (kept: `deidentify.py`, triggered from `app.py`)
-"Save case" calls `save_case(log, note, settings) -> folder` in `save_case.py`, where `log` is the audit log without `case_id` and `case_note`. It does three things:
+"Save case" calls `save_case(log, note, settings) -> folder` in `save_case.py`, where `log` is the audit log without `case_id` and `case_note`. Import `outputs_dir` by name in `save_case.py`, and `transcribe` by name in `run_workflow.py`, because the tests replace them there. `save_case` does three things:
 1. creates `outputs/<case_id>/`;
 2. writes the edited note to `case_note.md`;
 3. builds the audit log (section 5), passes it through `deidentify_log`, and writes the result to `audit_log.json`.
@@ -233,7 +240,7 @@ The draft appears in an editable text area. Changing categories clears it.
 `python run_workflow.py [--stub] [--audio FILE] [--transcript FILE] [--session FILE]` runs nodes 3–9 in order on the transcript (default `tests/presidio/fixtures/intake_en_identifiers_transcript.json`), or nodes 2–9 with `--audio`. `--stub` sets `INTAKE_LLM=stub`.
 - The session file (default `tests/data/test_session.json`) stands in for the volunteer. `call_date` is required; `categories`, `edits` (`{field: value}`), `reject`, `narrative` and `deny_urgency` are optional.
 - If the session's categories differ from Claude's, re-run node 5 and merge as in node 7. Then apply the edits, validate, draft and save.
-- If the recording is not English, or transcription fails, exit with a message before calling Claude.
+- If transcription fails, exit with the error. If the recording is not English, exit with "Not detected as English: handle this intake manually." Both happen before calling Claude.
 - `main(argv=None)` returns the output folder.
 - Use this script only with synthetic data. It replays a saved review and does not replace the volunteer's review in the app.
 
