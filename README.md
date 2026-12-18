@@ -20,7 +20,7 @@ flowchart TB
     case_schema[("case_schema.yaml")]:::data
     note_template[("note_template.md")]:::data
     transcribe["<i>Atomic protocol</i><br/><b>Transcribe</b><br/>Uses AssemblyAI to transcribe the call with speaker labels and language detection."]:::atomic
-    language_check{"Glue rule<br/>English check passes, or not"}:::decision
+    language_check{"Glue rule<br/>call is transcribed and in English, or not"}:::decision
     run_stops{{"Run stops"}}:::stop
     extract_core_facts["<i>Disposable component</i><br/><b>Extract core facts</b><br/>Uses Claude to extract core facts, source quotes and a narrative."]:::disposable
     categorize["<i>Disposable component</i><br/><b>Categorize</b><br/>Uses Claude to suggest case categories with a reason and source quote."]:::disposable
@@ -37,14 +37,14 @@ flowchart TB
     output_files[/"Output files: case_note.md, audit_log.json"/]:::data
     volunteer_out(["Intake volunteer"]):::person
 
-    volunteer_in -- "input mode and call date (str, date)" --> source_choice
+    volunteer_in -- "input mode and call date (str, str)" --> source_choice
     source_choice -- "upload · selected recording (audio file)" --> uploaded_recording
     source_choice -- "saved · selected transcript (JSON file)" --> intake_en_identifiers_transcript
     uploaded_recording -- "recording (bytes)" --> transcribe
     settings -- "transcription settings (dict)" --> transcribe
     transcribe -- "transcript and language result (dict)" --> language_check
-    language_check -- "fails · manual-intake notice (str)" --> run_stops
-    language_check -- "passes · transcript (dict)" --> extract_core_facts
+    language_check -- "not usable · error or manual-intake notice (str)" --> run_stops
+    language_check -- "usable · transcript (dict)" --> extract_core_facts
     intake_en_identifiers_transcript -- "saved transcript (dict)" --> extract_core_facts
     case_schema -- "core field definitions (dict)" --> extract_core_facts
     extract_core_facts -- "core facts (dict)" --> categorize
@@ -55,7 +55,7 @@ flowchart TB
     case_schema -- "validation rules (dict)" --> validate_case
     validate_case -- "missing, invalid and urgent flags (dict)" --> volunteer_review
     volunteer_review -- "reviewed record and category selection (dict)" --> category_check
-    category_check -- "pending · approval unavailable (str)" --> category_choice
+    category_check -- "pending · changed categories (list[str])" --> category_choice
     category_choice -- "re-extract · updated categories (list[str])" --> extract_category_facts
     category_choice -- "restore · earlier categories (list[str])" --> volunteer_review
     category_check -- "clear · reviewed case record (dict)" --> review_choice
